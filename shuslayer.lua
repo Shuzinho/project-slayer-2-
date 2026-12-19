@@ -610,6 +610,14 @@ local SignalEvent = require(
         .SignalEvent
 )
 
+local okSpinBalance, SpinBalance = pcall(function()
+    return require(ReplicatedStorage.CAM.Global.SpinBalance)
+end)
+
+local okPolicies, Policies = pcall(function()
+    return require(ReplicatedStorage.CAM.Global.Policies)
+end)
+
 
 --========================================================--
 -- 🎁 AUTO REDEEM CODES
@@ -1529,6 +1537,64 @@ local function getCurrentClan()
     end
 
     return clanName
+end
+
+
+local function getEquippedSlotFolder()
+    local ps = ReplicatedStorage:FindFirstChild("Player_Service")
+    local d = ps and ps:FindFirstChild("Data")
+    local pd = d and d:FindFirstChild(LocalPlayer.Name)
+    local eq = pd and pd:FindFirstChild("slotEquipped")
+    local slots = pd and pd:FindFirstChild("slots")
+    if not eq or not slots then return nil end
+    local sNum = tonumber(eq.Value)
+    return sNum and slots:FindFirstChild("Slot" .. tostring(sNum)) or nil
+end
+
+
+local function getRemainingClanSpins()
+    local total = nil
+    pcall(function()
+        local slot = getEquippedSlotFolder()
+        if not slot then return end
+        if okSpinBalance and SpinBalance and type(SpinBalance.Total) == "function" then
+            total = tonumber(SpinBalance.Total(slot, true))
+        else
+            local spinning = slot:FindFirstChild("Spinning")
+            local free = spinning and spinning:FindFirstChild("FreeClanSpins")
+            local sVal = spinning and spinning:FindFirstChild("Spins")
+            local pd = slot.Parent and slot.Parent.Parent
+            local acc = pd and pd:FindFirstChild("AccountSpins")
+            total = (free and tonumber(free.Value) or 0) + (sVal and tonumber(sVal.Value) or 0) + (acc and tonumber(acc.Value) or 0)
+        end
+    end)
+    return total
+end
+
+
+local function isRobloxSpinBlocked()
+    if okPolicies and Policies and Policies.Loaded then
+        if Policies.CanSpin == false or Policies.ArePaidRandomItemsRestricted == true then
+            return true
+        end
+    end
+    local blockedUi = false
+    pcall(function()
+        local pg = LocalPlayer:FindFirstChild("PlayerGui")
+        local comp = pg and pg:FindFirstChild("Components")
+        if comp then
+            for _, d in ipairs(comp:GetDescendants()) do
+                if d:IsA("TextLabel") then
+                    local t = tostring(d.Text or ""):lower()
+                    if t:find("disabled rolling", 1, true) then
+                        blockedUi = true
+                        break
+                    end
+                end
+            end
+        end
+    end)
+    return blockedUi
 end
 
 
@@ -2632,6 +2698,28 @@ AutoSpinToggle = SpinTab:CreateToggle({
                 return
             end
 
+            if isRobloxSpinBlocked() then
+                local rem = getRemainingClanSpins()
+                autoSpin = false
+                autoSpinStarting = false
+                spinning = false
+                updateResultVisual("bloqueado")
+                updateStatusVisual()
+                warn("[Auto Spin] ⛔ Roblox bloqueou giros nesta conta (ArePaidRandomItemsRestricted = true). Spins na conta: " .. tostring(rem))
+                pcall(function()
+                    if canUseFiles() then
+                        local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
+                        writefile("done_" .. safeName .. ".txt", "Clan:BloqueadoRoblox")
+                    end
+                end)
+                Rayfield:Notify({
+                    Title = "⛔ Bloqueado pelo Roblox",
+                    Content = "Roblox desativou giros nesta conta.\nSpins na conta: " .. tostring(rem or "?"),
+                    Duration = 8
+                })
+                return
+            end
+
             clearTarget()
             updateStatusVisual()
 
@@ -2744,11 +2832,37 @@ AutoSpinToggle = SpinTab:CreateToggle({
                         end
                     end
 
-                    -- Se após a espera ainda for nil, faz retry de segurança antes de declarar SemSpins
+                    -- Se após a espera ainda for nil, verifica política Roblox e saldo real de spins antes de declarar SemSpins
                     if result == nil then
+                        if isRobloxSpinBlocked() then
+                            local rem = getRemainingClanSpins()
+                            autoSpin = false
+                            spinning = false
+                            updateResultVisual("bloqueado")
+                            updateStatusVisual()
+                            warn("[Auto Spin] ⛔ Roblox bloqueou giros nesta conta (ArePaidRandomItemsRestricted = true). Spins na conta: " .. tostring(rem))
+                            pcall(function()
+                                if canUseFiles() then
+                                    local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
+                                    writefile("done_" .. safeName .. ".txt", "Clan:BloqueadoRoblox")
+                                end
+                            end)
+                            Rayfield:Notify({
+                                Title = "⛔ Bloqueado pelo Roblox",
+                                Content = "Roblox desativou giros nesta conta.\nSpins na conta: " .. tostring(rem or "?"),
+                                Duration = 8
+                            })
+                            break
+                        end
+
+                        local spinsLeft = getRemainingClanSpins()
+                        local maxRetries = (spinsLeft and spinsLeft > 0) and 4 or 2
                         local confirmedNoSpins = true
-                        for retryCount = 1, 2 do
+                        for retryCount = 1, maxRetries do
                             task.wait(1.5)
+                            if isRobloxSpinBlocked() then
+                                break
+                            end
                             local okCheck, resCheck = pcall(function()
                                 return SignalFunction.ToServer("ClanSpin")
                             end)
@@ -2760,25 +2874,56 @@ AutoSpinToggle = SpinTab:CreateToggle({
                             end
                         end
 
+                        if isRobloxSpinBlocked() then
+                            local rem = getRemainingClanSpins()
+                            autoSpin = false
+                            spinning = false
+                            updateResultVisual("bloqueado")
+                            updateStatusVisual()
+                            warn("[Auto Spin] ⛔ Roblox bloqueou giros nesta conta (ArePaidRandomItemsRestricted = true). Spins na conta: " .. tostring(rem))
+                            pcall(function()
+                                if canUseFiles() then
+                                    local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
+                                    writefile("done_" .. safeName .. ".txt", "Clan:BloqueadoRoblox")
+                                end
+                            end)
+                            break
+                        end
+
                         if confirmedNoSpins then
+                            spinsLeft = getRemainingClanSpins()
                             autoSpin = false
                             spinning = false
                             updateResultVisual("nil")
                             updateStatusVisual()
 
-                            print("[Auto Spin] Confirmado: todos os giros foram esgotados. Finalizando...")
-                            pcall(function()
-                                if canUseFiles() then
-                                    local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
-                                    writefile("done_" .. safeName .. ".txt", "Clan:SemSpins")
-                                end
-                            end)
-
-                            Rayfield:Notify({
-                                Title = "🚫 Sem Giros",
-                                Content = "Todos os giros foram esgotados.\nEncerrando sessão.",
-                                Duration = 8
-                            })
+                            if spinsLeft and spinsLeft > 0 then
+                                warn("[Auto Spin] ⚠️ Conta possui " .. tostring(spinsLeft) .. " giro(s), mas o servidor recusou ClanSpin (possível bloqueio/restrição).")
+                                pcall(function()
+                                    if canUseFiles() then
+                                        local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
+                                        writefile("done_" .. safeName .. ".txt", "Clan:BloqueadoRoblox")
+                                    end
+                                end)
+                                Rayfield:Notify({
+                                    Title = "⚠️ Spin Recusado",
+                                    Content = "Conta tem " .. tostring(spinsLeft) .. " spins, mas servidor recusou.\nEncerrando sessão.",
+                                    Duration = 8
+                                })
+                            else
+                                print("[Auto Spin] Confirmado: todos os giros foram esgotados (0 spins restantes). Finalizando...")
+                                pcall(function()
+                                    if canUseFiles() then
+                                        local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
+                                        writefile("done_" .. safeName .. ".txt", "Clan:SemSpins")
+                                    end
+                                end)
+                                Rayfield:Notify({
+                                    Title = "🚫 Sem Giros",
+                                    Content = "Todos os giros foram esgotados.\nEncerrando sessão.",
+                                    Duration = 8
+                                })
+                            end
 
                             break
                         end
