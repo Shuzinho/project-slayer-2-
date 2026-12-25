@@ -10,6 +10,19 @@
 
 
 --========================================================--
+-- GUARD DE INSTÂNCIA ÚNICA + WATCHDOG
+--========================================================--
+
+local __shuJobKey = tostring(game.JobId or "") .. "_" .. tostring(game.PlaceId)
+if _G.SHU_CLAN_SPINNER_JOB == __shuJobKey then
+    warn("[Proteção] Shu Clan Spinner já está em execução nesta instância.")
+    return
+end
+_G.SHU_CLAN_SPINNER_JOB = __shuJobKey
+_G.FARMER_BLOX_FARM_RUNNING = __shuJobKey
+
+
+--========================================================--
 -- RAYFIELD
 --========================================================--
 
@@ -752,12 +765,36 @@ local function getCodeStatus(timeout)
 end
 
 
--- Retorna true somente quando os dados do codigo indicam recompensa de Spin/Giro.
-local function hasSpinReward(value, visited)
+-- Retorna true quando o codigo e um reset de slot/estilo (ex.: WINTERBDA, WINTERBREATHING, WINTERRACE, *RESET).
+local function isResetCode(code, data)
+    local lowerCode = string.lower(tostring(code or ""))
+    if string.find(lowerCode, "reset", 1, true) ~= nil then
+        return true
+    end
+
+    if typeof(data) == "table" then
+        local rewards = data.rewards
+        if typeof(rewards) == "table" and rewards.Product ~= nil and data.scope == "slot" then
+            return true
+        end
+    end
+
+    return false
+end
+
+-- Retorna true quando os dados do codigo indicam recompensa util (Spins, Ores, Tickets, Wen, Boosts, etc.).
+local function hasRedeemableReward(value, visited)
     if type(value) == "string" then
         local text = string.lower(value)
         return string.find(text, "spin", 1, true) ~= nil
             or string.find(text, "giro", 1, true) ~= nil
+            or string.find(text, "ore", 1, true) ~= nil
+            or string.find(text, "ticket", 1, true) ~= nil
+            or string.find(text, "wen", 1, true) ~= nil
+            or string.find(text, "exp", 1, true) ~= nil
+            or string.find(text, "luck", 1, true) ~= nil
+            or string.find(text, "boost", 1, true) ~= nil
+            or string.find(text, "currency", 1, true) ~= nil
     end
 
     if type(value) ~= "table" then
@@ -774,16 +811,40 @@ local function hasSpinReward(value, visited)
         if type(key) == "string" then
             local keyText = string.lower(key)
             if string.find(keyText, "spin", 1, true) ~= nil
-                or string.find(keyText, "giro", 1, true) ~= nil then
+                or string.find(keyText, "giro", 1, true) ~= nil
+                or string.find(keyText, "ore", 1, true) ~= nil
+                or string.find(keyText, "ticket", 1, true) ~= nil
+                or string.find(keyText, "wen", 1, true) ~= nil
+                or string.find(keyText, "exp", 1, true) ~= nil
+                or string.find(keyText, "luck", 1, true) ~= nil
+                or string.find(keyText, "boost", 1, true) ~= nil
+                or string.find(keyText, "currency", 1, true) ~= nil then
                 return true
             end
         end
 
-        if hasSpinReward(child, visited) then
+        if hasRedeemableReward(child, visited) then
             return true
         end
     end
 
+    return false
+end
+
+local function shouldRedeemCode(code, data)
+    if isResetCode(code, data) then
+        return false
+    end
+    if hasRedeemableReward(data) then
+        return true
+    end
+    if typeof(data) == "table" and typeof(data.rewards) == "table" then
+        for k, _ in pairs(data.rewards) do
+            if k ~= "Product" then
+                return true
+            end
+        end
+    end
     return false
 end
 
@@ -1105,11 +1166,10 @@ local function redeemAllCodes()
         local code = entry.code
         local data = entry.data
 
-        -- Somente resgata codigos que entregam Spins/Giros.
-        -- Codigos de reset sao ignorados antes de chamar RedeemCode.
-        if not hasSpinReward(data) then
+        -- Resgata Spins, Ores, Tickets e outros itens; ignora codigos de reset.
+        if not shouldRedeemCode(code, data) then
             skipped += 1
-            print("[Auto Redeem] ⏭️ Ignorado (sem Spin/Giro):", code)
+            print("[Auto Redeem] ⏭️ Ignorado (Reset/não permitido):", code)
 
         elseif isCodeExpired(data) then
 
@@ -1870,7 +1930,23 @@ local function waitForCustomizeButton(timeout)
 end
 
 
+local LOBBY_PLACE_ID = 16205713724
+
+local function isInLobbyMenu()
+    local isMenuAttr = workspace:GetAttribute("IsMenu")
+    if isMenuAttr == true then
+        return true
+    end
+    return game.PlaceId == LOBBY_PLACE_ID
+end
+
+
 local function openCustomize()
+    if not isInLobbyMenu() then
+        print("[Mapa] Conta fora do lobby (PlaceId=" .. tostring(game.PlaceId) .. "). Pulando Loading/Customize.")
+        return true
+    end
+
     if type(firesignal) ~= "function" then
         warn("[Customize] firesignal não está disponível.")
         return false
@@ -1878,7 +1954,17 @@ local function openCustomize()
 
     waitAndSkipLoading(30)
 
+    if not isInLobbyMenu() then
+        print("[Mapa] Conta entrou no mapa durante o Skip (PlaceId=" .. tostring(game.PlaceId) .. "). Pulando Customize.")
+        return true
+    end
+
     local button = waitForCustomizeButton(45)
+
+    if not isInLobbyMenu() then
+        print("[Mapa] Conta entrou no mapa aguardando Customize (PlaceId=" .. tostring(game.PlaceId) .. "). Continuando direto.")
+        return true
+    end
 
     if not button then
         return false
@@ -1927,13 +2013,21 @@ local function openCustomizeAndWait()
         return true
     end
 
+    if not isInLobbyMenu() then
+        startupSequenceDone = true
+        print("[Mapa] Conta forçada para o mapa (PlaceId=" .. tostring(game.PlaceId) .. "). Pulando Loading/Customize e girando direto!")
+        return true
+    end
+
     local opened = openCustomize()
 
     if not opened then
         return false
     end
 
-    task.wait(1.5)
+    if isInLobbyMenu() then
+        task.wait(1.5)
+    end
 
     startupSequenceDone = true
     print("[Customize] Área de Customize carregada.")
@@ -2056,14 +2150,14 @@ CodesTab:CreateButton({
         local codes = {}
 
         for _, entry in ipairs(allCodes) do
-            if hasSpinReward(entry.data) then
+            if shouldRedeemCode(entry.code, entry.data) then
                 table.insert(codes, entry)
             end
         end
 
-        print("========== CÓDIGOS DE SPIN/GIRO ==========")
+        print("========== CÓDIGOS PERMITIDOS ==========")
         if #codes == 0 then
-            print("Nenhum código de Spin/Giro encontrado.")
+            print("Nenhum código permitido encontrado.")
         else
             for _, entry in ipairs(codes) do
                 print("•", entry.code)
@@ -2078,7 +2172,7 @@ CodesTab:CreateButton({
             Content =
                 "Encontrados "
                 .. tostring(#codes)
-                .. " código(s) de Spin/Giro. Veja o Output.",
+                .. " código(s) permitido(s). Veja o Output.",
             Duration = 4
         })
     end
@@ -2834,13 +2928,12 @@ AutoSpinToggle = SpinTab:CreateToggle({
 
                     -- Se após a espera ainda for nil, verifica política Roblox e saldo real de spins antes de declarar SemSpins
                     if result == nil then
-                        if isRobloxSpinBlocked() then
-                            local rem = getRemainingClanSpins()
+                        local function handleRobloxSpinBlocked(rem)
                             autoSpin = false
                             spinning = false
                             updateResultVisual("bloqueado")
                             updateStatusVisual()
-                            warn("[Auto Spin] ⛔ Roblox bloqueou giros nesta conta (ArePaidRandomItemsRestricted = true). Spins na conta: " .. tostring(rem))
+                            warn("[Auto Spin] ⛔ Roblox bloqueou giros nesta conta (CanSpin/PaidRandomItems). Spins na conta: " .. tostring(rem))
                             pcall(function()
                                 if canUseFiles() then
                                     local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
@@ -2852,15 +2945,20 @@ AutoSpinToggle = SpinTab:CreateToggle({
                                 Content = "Roblox desativou giros nesta conta.\nSpins na conta: " .. tostring(rem or "?"),
                                 Duration = 8
                             })
-                            break
                         end
 
                         local spinsLeft = getRemainingClanSpins()
+                        if (spinsLeft == nil or spinsLeft > 0) and isRobloxSpinBlocked() then
+                            handleRobloxSpinBlocked(spinsLeft)
+                            break
+                        end
+
                         local maxRetries = (spinsLeft and spinsLeft > 0) and 4 or 2
                         local confirmedNoSpins = true
                         for retryCount = 1, maxRetries do
                             task.wait(1.5)
-                            if isRobloxSpinBlocked() then
+                            local curRem = getRemainingClanSpins()
+                            if (curRem == nil or curRem > 0) and isRobloxSpinBlocked() then
                                 break
                             end
                             local okCheck, resCheck = pcall(function()
@@ -2874,19 +2972,9 @@ AutoSpinToggle = SpinTab:CreateToggle({
                             end
                         end
 
-                        if isRobloxSpinBlocked() then
-                            local rem = getRemainingClanSpins()
-                            autoSpin = false
-                            spinning = false
-                            updateResultVisual("bloqueado")
-                            updateStatusVisual()
-                            warn("[Auto Spin] ⛔ Roblox bloqueou giros nesta conta (ArePaidRandomItemsRestricted = true). Spins na conta: " .. tostring(rem))
-                            pcall(function()
-                                if canUseFiles() then
-                                    local safeName = tostring(LocalPlayer.Name):gsub("[^%w_%-]", "_")
-                                    writefile("done_" .. safeName .. ".txt", "Clan:BloqueadoRoblox")
-                                end
-                            end)
+                        spinsLeft = getRemainingClanSpins()
+                        if confirmedNoSpins and (spinsLeft == nil or spinsLeft > 0) and isRobloxSpinBlocked() then
+                            handleRobloxSpinBlocked(spinsLeft)
                             break
                         end
 
@@ -4094,18 +4182,62 @@ task.delay(2, function()
         -- com o texto "Redeeming will be unlocked in this time".
         -- Retorna os segundos restantes, ou 0 se ja liberado.
         -- ================================================================
-        local function getRedeemLockSeconds()
-            -- Dispara um codigo de teste para forcar o popup de lock aparecer
-            pcall(function()
-                SignalFunction.ToServer("RedeemCode", "__SHUCHECK__")
-            end)
-            task.wait(1.0)  -- aguarda a UI atualizar
+        local function getAttributeLockSeconds()
+            local unlockAt = LocalPlayer:GetAttribute("CodesUnlockAt")
+            if type(unlockAt) == "number" then
+                local okNow, srvNow = pcall(function()
+                    return workspace:GetServerTimeNow()
+                end)
+                local nowTs = (okNow and type(srvNow) == "number") and srvNow or os.time()
+                local rem = math.ceil(unlockAt - nowTs)
+                if rem > 0 then
+                    return rem
+                end
+            end
+            return 0
+        end
 
-            local pg = LocalPlayer:FindFirstChild("PlayerGui")
-            if not pg then return 0 end
+        local function getRedeemLockSeconds()
+            -- 1. Verifica atributo CodesUnlockAt do servidor (funciona no lobby e no mapa)
+            local attrRem = getAttributeLockSeconds()
+            if attrRem > 0 then
+                print("[Auto Redeem] Lock detectado via CodesUnlockAt. Timer restante: " .. tostring(attrRem) .. "s")
+                return attrRem + 5
+            end
+
+            -- 2. Dispara um codigo de teste para ativar o popup/atributo de lock (se houver)
+            local okCheck, checkRes, checkMsg = pcall(function()
+                return SignalFunction.ToServer("RedeemCode", "__SHUCHECK__")
+            end)
+            task.wait(1.0)  -- aguarda UI/atributo atualizar
+
+            local attrRemAfter = getAttributeLockSeconds()
+            if attrRemAfter > 0 then
+                print("[Auto Redeem] Lock detectado via CodesUnlockAt apos checagem. Timer restante: " .. tostring(attrRemAfter) .. "s")
+                return attrRemAfter + 5
+            end
 
             local foundLock  = false
             local timerSecs  = 0
+
+            if okCheck and checkRes == false and type(checkMsg) == "string" then
+                local lowMsg = checkMsg:lower()
+                if lowMsg:find("unlock", 1, true) or lowMsg:find("wait", 1, true) or lowMsg:find("restart", 1, true) then
+                    foundLock = true
+                    local mm, ss = checkMsg:match("(%d+):(%d%d)")
+                    if mm and ss then
+                        timerSecs = tonumber(mm) * 60 + tonumber(ss)
+                    end
+                end
+            end
+
+            local pg = LocalPlayer:FindFirstChild("PlayerGui")
+            if not pg then
+                if foundLock then
+                    return (timerSecs > 0 and timerSecs or 300) + 5
+                end
+                return 0
+            end
 
             -- Busca em todos os TextLabels do PlayerGui
             for _, obj in ipairs(pg:GetDescendants()) do
